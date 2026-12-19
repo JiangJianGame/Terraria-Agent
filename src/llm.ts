@@ -28,16 +28,66 @@ export async function callChatCompletion(
         model: "deepseek-ai/DeepSeek-V4-Flash",
         messages: [...messages],
         tools: tools?.length ? [...tools] : undefined,
+        stream: true as const,
+        stream_options: { include_usage: true },
     };
 
     appendRequestLog("request", request);
-    const response = await client.chat.completions.create(request);
-    appendRequestLog("response", response);
+    const stream = await client.chat.completions.create(request);
 
-    const usage = response.usage;
-    console.log(
-        `Token usage: prompt=${usage?.prompt_tokens ?? 0}, completion=${usage?.completion_tokens ?? 0}, total=${usage?.total_tokens ?? 0}`,
-    );
+    let currentFullContent = "";
+    const currentFullToolsCall: { id: string; name: string; args: string }[] = [];
 
-    return response.choices[0].message;
+    for await (const streamContent of stream) {
+        // if (streamContent.usage) {
+        //     console.log(`输出了 ${streamContent.usage.completion_tokens} tokens，输入了 ${streamContent.usage.prompt_tokens} tokens`,);
+        // }
+
+        // include_usage 会额外发送一个只有 usage、没有 choices 的末尾数据块。
+        const currentData = streamContent.choices[0]?.delta;
+        if (!currentData) {
+            continue;
+        }
+
+        if (typeof currentData.content === "string") {
+            currentFullContent += currentData.content;
+            process.stdout.write(currentData.content);
+        }
+
+        for (const toolCallDelta of currentData.tool_calls ?? []) {
+            const toolCall = currentFullToolsCall[toolCallDelta.index] ?? {
+                id: "",
+                name: "",
+                args: "",
+            };
+
+            if (toolCallDelta.id) {
+                toolCall.id += toolCallDelta.id;
+            }
+            if (toolCallDelta.function?.name) {
+                toolCall.name += toolCallDelta.function.name;
+            }
+            if (toolCallDelta.function?.arguments) {
+                toolCall.args += toolCallDelta.function.arguments;
+            }
+
+            currentFullToolsCall[toolCallDelta.index] = toolCall;
+        }
+    }
+
+    const message = {
+        role: "assistant" as const,
+        content: currentFullContent || null,
+        tool_calls: currentFullToolsCall.length
+            ? currentFullToolsCall.map((toolCall) => ({
+                  id: toolCall.id,
+                  type: "function" as const,
+                  function: { name: toolCall.name, arguments: toolCall.args },
+              }))
+            : undefined,
+    };
+
+    appendRequestLog("返回", message);
+
+    return message;
 }
