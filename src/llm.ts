@@ -4,6 +4,7 @@ import { appendRequestLog } from "./logger.js";
 export type Message = OpenAI.Chat.ChatCompletionMessageParam;
 export type Tool = OpenAI.Chat.ChatCompletionTool;
 
+//定义一个openai请求
 const client = new OpenAI({
     apiKey: process.env.SILICONFLOW_API_KEY,
     baseURL: "https://api.siliconflow.cn/v1",
@@ -19,11 +20,15 @@ const client = new OpenAI({
 export async function callChatCompletion(
     messages: readonly Message[],
     tools?: readonly Tool[],
+    onDelta?:(text:string)=>void,
 ) {
+
+    //判断是否配置key
     if (!process.env.SILICONFLOW_API_KEY) {
         throw new Error("未配置 SILICONFLOW_API_KEY，请检查环境变量或 .env 文件。");
     }
 
+    //拼接请求信息
     const request = {
         model: "deepseek-ai/DeepSeek-V4-Flash",
         messages: [...messages],
@@ -32,49 +37,45 @@ export async function callChatCompletion(
         stream_options: { include_usage: true },
     };
 
+    //打印请求信息
     appendRequestLog("request", request);
+
+    //获取LLM返回的数据流
     const stream = await client.chat.completions.create(request);
 
-    let currentFullContent = "";
-    const currentFullToolsCall: { id: string; name: string; args: string }[] = [];
+    let currentFullContent = "";//完整数据流
+    const currentFullToolsCall: { id: string; name: string; args: string }[] = [];//完成工具调用流
 
+    //处理字节流
     for await (const streamContent of stream) {
-        // if (streamContent.usage) {
-        //     console.log(`输出了 ${streamContent.usage.completion_tokens} tokens，输入了 ${streamContent.usage.prompt_tokens} tokens`,);
-        // }
+        const delta=streamContent.choices[0]?.delta;
 
-        // include_usage 会额外发送一个只有 usage、没有 choices 的末尾数据块。
-        const currentData = streamContent.choices[0]?.delta;
-        if (!currentData) {
-            continue;
+        if(!delta)continue;
+        if(delta.content){
+            currentFullContent+=delta.content;
+            onDelta?.(delta.content);
         }
-
-        if (typeof currentData.content === "string") {
-            currentFullContent += currentData.content;
-            process.stdout.write(currentData.content);
-        }
-
-        for (const toolCallDelta of currentData.tool_calls ?? []) {
-            const toolCall = currentFullToolsCall[toolCallDelta.index] ?? {
-                id: "",
-                name: "",
-                args: "",
-            };
-
-            if (toolCallDelta.id) {
-                toolCall.id += toolCallDelta.id;
+        for(const toolcall of delta.tool_calls??[])
+        {
+            const current=currentFullToolsCall[toolcall.index];
+            if(current)
+            {
+                if(toolcall.id)current.id+=toolcall.id;
+                if(toolcall.function?.name)current.name+=toolcall.function.name;
+                if(toolcall.function?.arguments)current.args+=toolcall.function.arguments;
             }
-            if (toolCallDelta.function?.name) {
-                toolCall.name += toolCallDelta.function.name;
+            else
+            {
+                currentFullToolsCall[toolcall.index]={
+                    id:toolcall.id??"",
+                    name:toolcall.function?.name??"",
+                    args:toolcall.function?.arguments??"",
+                }
             }
-            if (toolCallDelta.function?.arguments) {
-                toolCall.args += toolCallDelta.function.arguments;
-            }
-
-            currentFullToolsCall[toolCallDelta.index] = toolCall;
         }
     }
 
+    //拼接最终要返回的信息
     const message = {
         role: "assistant" as const,
         content: currentFullContent || null,

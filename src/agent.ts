@@ -1,8 +1,7 @@
-import { callChatCompletion } from "./llm.js";
-import type { ConversationMemory } from "./memory.js";
+import { callChatCompletion,type Message} from "./llm.js";
+import { TERRARIA_SYSTEM_PROMPT } from "./systemPrompt.js";
 import { chatTools, runTool } from "./tools.js";
-
-const MAX_TOOL_ROUNDS = 8;
+import{appendRequestLog}from"./logger.ts"
 
 /**
  * 基于工具调用循环向模型请求回复。
@@ -11,43 +10,41 @@ const MAX_TOOL_ROUNDS = 8;
  * 将工具结果以 `role: "tool"` 消息追加到内存，再继续下一轮。达到安全上限
  * 后停止，防止模型或工具异常导致无限循环。
  */
-export async function generateReply(memory: ConversationMemory): Promise<string> {
-    for (let round = 0; round < MAX_TOOL_ROUNDS; round++) {
-        const message = await callChatCompletion(memory.getMessages(), chatTools);
-        memory.addMessage(message);
+export async function generateReply(histories:Message[],onDelta?:(text:string)=>void){
 
-        if (!message.tool_calls?.length) {
-            return message.content ?? "";
-        }
+    //第一步：拼接会话申请信息
+    const messages:Message[]=[
+        {role:"system",content:TERRARIA_SYSTEM_PROMPT},
+        ...histories
+    ];
 
-        for (const toolCall of message.tool_calls) {
-            if (toolCall.type !== "function") {
-                continue;
-            }
+    //第二步：进入循环等待回答结果
+   while(true)
+   {
 
-            let toolArguments: unknown = {};
+    //第三步：调用请求方法获取执行结果
+    const answer=await callChatCompletion(messages,chatTools,onDelta);
 
-            try {
-                toolArguments = JSON.parse(toolCall.function.arguments || "{}");
-            } catch {
-                toolArguments = {
-                    error: "工具参数不是合法 JSON",
-                    arguments: toolCall.function.arguments,
-                };
-            }
+    //第四步：将结果追加到会话数据
+    messages.push(answer);
 
-            const toolResult = await runTool(
-                toolCall.function.name,
-                toolArguments,
-            );
+    //第六步：若没有工具调用就直接返回
+    if(!answer.tool_calls?.length)return answer.content??"";
 
-            memory.addMessage({
-                role: "tool",
-                tool_call_id: toolCall.id,
-                content: JSON.stringify(toolResult),
-            });
-        }
+    //判断如果有工具调用就执行工具
+    for(const call of answer.tool_calls)
+    {
+
+        if(call.type!="function")continue;
+        const args=JSON.parse(call.function.arguments);
+        const result=await runTool(call.function.name,args);
+
+        appendRequestLog("调用工具",{name:call.function.name,args,result});
+
+        //最后一步将工具结果追加到会话
+        messages.push({role:"tool",tool_call_id:call.id,content:JSON.stringify(result)})
     }
+   }
 
     return "工具调用轮数已达到上限，请简化请求或稍后重试。";
 }

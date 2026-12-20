@@ -4,6 +4,8 @@
   "type": "module",
   "private": true,
   "scripts": {
+    "start": "bun run src/index.ts",
+    "client": "bun run src/client.ts",
     "typecheck": "bun check"
   },
   "devDependencies": {
@@ -13,6 +15,7 @@
     "typescript": "^7"
   },
   "dependencies": {
+    "hono": "^5.0.3",
     "openai": "^7.69.0"
   }
 }
