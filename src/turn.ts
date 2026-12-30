@@ -1,6 +1,8 @@
 import { append, getSession, nextSeq,load } from "./store";
 import{generateReply}from "./agent.ts"
 
+
+//会话聊天入口
 export async function runTurn(userId:string,sessionId:string,text:string,send:(ecent:string,data:unknown)=>void|Promise<void>) {
     const session=getSession(userId,sessionId);
     if(session=="forbidden"||session==null)return;

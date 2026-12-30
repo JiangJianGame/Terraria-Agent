@@ -10,7 +10,7 @@ import{appendRequestLog}from"./logger.ts"
  * 将工具结果以 `role: "tool"` 消息追加到内存，再继续下一轮。达到安全上限
  * 后停止，防止模型或工具异常导致无限循环。
  */
-export async function generateReply(histories:Message[],onDelta?:(text:string)=>void){
+export async function generateReply(histories:Message[],onDelta?:(text:string)=>void,onMessage?:(message:Message)=>void){
 
     //第一步：拼接会话申请信息
     const messages:Message[]=[
@@ -27,6 +27,7 @@ export async function generateReply(histories:Message[],onDelta?:(text:string)=>
 
     //第四步：将结果追加到会话数据
     messages.push(answer);
+    onMessage?.(answer);
 
     //第六步：若没有工具调用就直接返回
     if(!answer.tool_calls?.length)return answer.content??"";
@@ -42,7 +43,9 @@ export async function generateReply(histories:Message[],onDelta?:(text:string)=>
         appendRequestLog("调用工具",{name:call.function.name,args,result});
 
         //最后一步将工具结果追加到会话
-        messages.push({role:"tool",tool_call_id:call.id,content:JSON.stringify(result)})
+        const toolMessage:Message={role:"tool",tool_call_id:call.id,content:JSON.stringify(result)};
+        messages.push(toolMessage);
+        onMessage?.(toolMessage);
     }
    }
 

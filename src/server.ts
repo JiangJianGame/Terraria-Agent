@@ -1,36 +1,20 @@
 import { Hono } from "hono";
 import type { Context } from "hono";
 import { streamSSE } from "hono/streaming";
-import { login, userIdOf } from "./tokens";
 import { listSessions, startSessionTurn } from "./store.ts";
 import { runTurn } from "./turn.ts";
+import { auth } from "./auth.ts";
 
 type Env = { Variables: { userId: string } };
 
 export const app = new Hono<Env>();
 
-app.post("/login", async (c) => {
-    let body: unknown;
-    try {
-        body = await c.req.json();
-    }
-    catch {
-        return c.json({ error: "请求体不是合法 JSON" }, 400);
-    }
-
-    const userId = typeof body === "object" && body !== null && "userId" in body ? body.userId : undefined;
-    if (typeof userId !== "string" || userId.length == 0) return c.json({ error: "缺少 userId" }, 400);
-    const token = login(userId);
-    console.log(`用户${userId}登录`);
-    return c.json({ token, userId });
-});
+app.all("/api/auth/*",(c)=>auth.handler(c.req.raw));
 
 app.use("*", async (c, next) => {
-    const header = c.req.header("authorization");
-    const token = header?.match(/^Bearer\s+(\S+)$/i)?.[1] ?? null;
-    const userId = token == null ? null : userIdOf(token);
-    if (!userId) return c.json({ error: "未登录" }, 401);
-    c.set("userId", userId);
+    const session=await auth.api.getSession({headers:c.req.raw.headers});
+    if (!session) return c.json({ error: "未登录" }, 401);
+    c.set("userId", session.user.id);
     await next();
 })
 
