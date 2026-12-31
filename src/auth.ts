@@ -1,6 +1,6 @@
 import { betterAuth } from "better-auth";
 import { drizzleAdapter } from "@better-auth/drizzle-adapter";
-import{db} from "./index";
+import{db} from "./index_db";
 import { bearer } from "better-auth/plugins";
 import{schema}from"./schema";
 
@@ -12,7 +12,7 @@ export const auth=betterAuth({
     secret,
     baseURL:process.env.BETTER_AUTH_BASE_URL??"http://localhost:3000",
     database:drizzleAdapter(db,{provider:"sqlite",schema}),
-    emailAndPasswoard:{enabled:true},
+    emailAndPassword:{enabled:true},
     plugins:[bearer()],
     databaseHooks:{
         session:{

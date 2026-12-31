@@ -20,8 +20,7 @@ const client = new OpenAI({
 export async function callChatCompletion(
     messages: readonly Message[],
     tools?: readonly Tool[],
-    onDelta?:(text:string)=>void,
-) {
+    onDelta?:(text:string)=>void,) {
 
     //判断是否配置key
     if (!process.env.SILICONFLOW_API_KEY) {

@@ -1,202 +1,198 @@
-import { createInterface } from "node:readline/promises";
+import readline from "node:readline/promises"
 
-type LoginResponse = {
-    token: string;
-};
+//url网址
+const baseURL="http://127.0.0.1:3000";
 
-type SessionSummary = {
-    id: string;
-    preview: string;
-};
-
-type SessionEvent = {
-    sessionId?: string;
-    text?: string;
-    message?: string;
-};
-
-const terminal = createInterface({
-    input: process.stdin,
-    output: process.stdout,
-});
-
-async function responseError(response: Response) {
-    const body = await response.text();
-    try {
-        const parsed: unknown = JSON.parse(body);
-        if (typeof parsed === "object" && parsed !== null && "error" in parsed && typeof parsed.error === "string") {
-            return parsed.error;
-        }
-    } catch {
-        return body || response.statusText;
-    }
-    return body || response.statusText;
+//登录or注册错误信息类型
+const authHints:Record<string,string>={
+    PASSWOARD_TOO_SHORT:"密码太短，至少8位",
+    PASSWOARD_TOO_LONG:"密码太长",
+    INVALID_EMAIL:"邮箱格式不对",
+    USER_ALREADY_EXISTS:"这个邮箱已经注册过了",
+    USER_ALREADY_EXISTS_USE_ANOTHER_EMAIL:"这个邮箱已经注册过了",
+    INVALID_EMAIL_OR_PASSWORD:"邮箱或密码不对",
 }
 
-async function getSessions(baseUrl: string, token: string) {
-    const response = await fetch(`${baseUrl}/sessions`, {
-        headers: { Authorization: `Bearer ${token}` },
+//发送登录or注册信息
+async function authCall(path:string,body:Record<string,string>) {
+    //发送登录or注册请求，获取结果信息
+    const resp=await fetch(`${baseURL}${path}`,{
+        method:"POST",
+        headers:{"content-type":"application/json"},
+        body:JSON.stringify(body),
+    })
+
+    //获取Better Auth 给我给我token
+    const token=resp.headers.get("set-auth-token");
+
+    //令牌有效
+    if(resp.ok&&token)return token;
+
+    //获取响应结果
+    const text=await resp.text();
+    let hint="登录没有成功";
+    try
+    {
+        const playload=JSON.parse(text)as {code?:string;message?:string};
+        if(playload.code&&authHints[playload.code])hint=authHints[playload.code];
+        else if(playload.message)hint=playload.message;
+    }
+    catch{
+        if(text)hint=text;
+    }
+    console.log(hint);
+    return null;
+}
+
+
+function parseSse(block:string)
+{
+    let event="message";
+    const dataLines:string[]=[];
+    for(const line of block.split("\n"))
+    {
+        if(line.startsWith("event:"))event=line.slice(6).replace(/^ /,"");
+        else if(line.startsWith("data:"))dataLines.push(line.slice(5).replace(/^ /,""));
+    }
+    if(!dataLines.length)return null;
+    return {event,date:JSON.parse(dataLines.join("\n"))as {chatId?:string;text?:string;message?:string}};
+}
+
+
+async function chats(token:string) {
+    const resp=await fetch(`${baseURL}/sessions`,{
+        headers:{authorization:`Bearer ${token}`},
     });
-    if (!response.ok) {
-        throw new Error(`获取会话失败 (${response.status}): ${await responseError(response)}`);
-    }
-
-    const result = await response.json() as { sessions?: SessionSummary[] };
-    if (!Array.isArray(result.sessions)) throw new Error("服务器返回的会话列表格式无效。");
-    return result.sessions;
+    if(!resp.ok)throw new Error(await resp.text());
+    const data=(await resp.json())as {sessions:{id:string;preview:string}[]};
+    return data.sessions;
 }
 
-function parseEvent(block: string) {
-    let event = "message";
-    const data: string[] = [];
+async function say(token:string,text:string,chatId?:string) {
+    const path=chatId?`/chats/${chatId}/messages`:"/messages";
 
-    for (const line of block.split("\n")) {
-        if (!line || line.startsWith(":")) continue;
-        const separator = line.indexOf(":");
-        const field = separator < 0 ? line : line.slice(0, separator);
-        const value = separator < 0 ? "" : line.slice(separator + 1).replace(/^ /, "");
-        if (field === "event") event = value;
-        if (field === "data") data.push(value);
-    }
-
-    return { event, data: data.join("\n") };
-}
-
-async function* readEvents(stream: ReadableStream<Uint8Array>) {
-    const reader = stream.getReader();
-    const decoder = new TextDecoder();
-    let buffer = "";
-
-    try {
-        while (true) {
-            const { done, value } = await reader.read();
-            if (value) buffer += decoder.decode(value, { stream: !done });
-            buffer = buffer.replace(/\r\n/g, "\n");
-
-            let separator = buffer.indexOf("\n\n");
-            while (separator >= 0) {
-                const block = buffer.slice(0, separator);
-                buffer = buffer.slice(separator + 2);
-                if (block) yield parseEvent(block);
-                separator = buffer.indexOf("\n\n");
-            }
-
-            if (done) {
-                if (buffer.trim()) yield parseEvent(buffer);
-                return;
-            }
-        }
-    } finally {
-        reader.releaseLock();
-    }
-}
-
-async function main() {
-    const baseUrl = (process.env.TERRARIA_AGENT_URL ?? "http://127.0.0.1:3000").replace(/\/+$/, "");
-    const userId = (process.argv[2] ?? await terminal.question("用户 ID: ")).trim();
-    if (!userId) throw new Error("用户 ID 不能为空。");
-
-    const loginResponse = await fetch(`${baseUrl}/login`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ userId }),
+    const resp=await fetch(`${baseURL}${path}`,{
+        method:"POST",
+        headers:{
+            authorization:`Bearer ${token}`,
+            "content-type":"application/json",
+        },
+        body:JSON.stringify({text}),
     });
-    if (!loginResponse.ok) {
-        throw new Error(`登录失败 (${loginResponse.status}): ${await responseError(loginResponse)}`);
+
+    if(!resp.ok||!resp.body)throw new Error(await resp.text());
+
+    const reader=resp.body.getReader();
+    const decoder=new TextDecoder();
+    let buf="";
+    let current=chatId;
+    let started=false;
+    let completed=false;
+    const writeToken=(chunk:string)=>{
+        if(!started)
+        {
+            process.stdout.write("助手：");
+            started=true;
+        }
+        process.stdout.write(chunk);
+    };
+
+    while(true)
+    {
+        const {done,value}=await reader.read();
+        if(done)break;
+        buf+=decoder.decode(value,{stream:true});
+        let split=buf.indexOf("\n\n");
+        while(split>=0)
+        {
+            const parsed=parseSse(buf.slice(0,split));
+            buf=buf.slice(split+2);
+            if(parsed?.event=="chat"&& parsed.date.chatId){
+                if(!current)console.log(`[聊天${parsed.date.chatId}]`);
+                current=parsed.date.chatId;
+            }
+            else if(parsed?.event=="token"&& parsed.date.text)
+            {
+                writeToken(parsed.date.text);
+            }
+            else if(parsed?.event=="done")
+            {
+                completed=true;
+                if(!started) {
+                    writeToken(parsed.date.text || "（模型未返回文本）");
+                }
+                process.stdout.write("\n");
+            }
+            else if(parsed?.event=="error")
+            {
+                completed=true;
+                process.stdout.write(`\n[错误]${parsed.date.message??""}\n`);
+            }
+            split=buf.indexOf("\n\n");
+        }
     }
+    if(!completed)console.error("\n[错误] 回复流提前结束，未收到完成事件。");
+    return current;
+}
 
-    const login = await loginResponse.json() as LoginResponse;
-    if (!login.token) throw new Error("登录响应中缺少 token。");
-
-    console.log(`已连接到 ${baseUrl}。输入 /session 查看会话，/use <会话ID> 切换会话，/exit 退出。`);
-    let sessionId: string | undefined;
-
-    while (true) {
-        const text = (await terminal.question("\n你: ")).trim();
-        if (text === "/exit" || text === "/quit") return;
-        if (!text) continue;
-
-        const [command, ...args] = text.split(/\s+/);
-        if (command === "/session") {
-            try {
-                const sessions = await getSessions(baseUrl, login.token);
-                if (!sessions.length) {
-                    console.log("没有可用会话。");
-                } else {
-                    for (const session of sessions) {
-                        const active = session.id === sessionId ? " (当前)" : "";
-                        console.log(`${session.id}${active}\t${session.preview || "（暂无消息）"}`);
-                    }
-                }
-            } catch (error) {
-                console.error(error instanceof Error ? error.message : error);
-            }
-            continue;
-        }
-
-        if (command === "/use") {
-            if (args.length !== 1) {
-                console.log("用法: /use <会话ID>");
-                continue;
-            }
-
-            try {
-                const sessions = await getSessions(baseUrl, login.token);
-                const selected = sessions.find((session) => session.id === args[0]);
-                if (!selected) {
-                    console.log("找不到该会话，可能已被服务端清除；可用 /session 查看会话。");
-                } else {
-                    sessionId = selected.id;
-                    console.log(`已切换到会话 ${sessionId}`);
-                }
-            } catch (error) {
-                console.error(error instanceof Error ? error.message : error);
-            }
-            continue;
-        }
-
-        const path = sessionId
-            ? `/sessions/${encodeURIComponent(sessionId)}/messages`
-            : "/messages";
-        const response = await fetch(`${baseUrl}${path}`, {
-            method: "POST",
-            headers: {
-                Authorization: `Bearer ${login.token}`,
-                "Content-Type": "application/json",
-            },
-            body: JSON.stringify({ text }),
-        });
-        if (!response.ok) {
-            console.error(`请求失败 (${response.status}): ${await responseError(response)}`);
-            continue;
-        }
-        if (!response.body) throw new Error("服务器没有返回消息流。");
-
-        process.stdout.write("助手: ");
-        let receivedToken = false;
-        for await (const item of readEvents(response.body)) {
-            if (!item.data) continue;
-            const payload = JSON.parse(item.data) as SessionEvent;
-            if (payload.sessionId) sessionId = payload.sessionId;
-
-            if (item.event === "token" && typeof payload.text === "string") {
-                process.stdout.write(payload.text);
-                receivedToken = true;
-            } else if (item.event === "done" && !receivedToken && typeof payload.text === "string") {
-                process.stdout.write(payload.text);
-            } else if (item.event === "error") {
-                console.error(`\n本轮失败: ${payload.message ?? "未知错误"}`);
-            }
-        }
-        process.stdout.write("\n");
+const rl=readline.createInterface({input:process.stdin,output:process.stdout});
+let token:string|null=null;
+while(!token)
+{
+    let mode="";
+    while(mode!=="login"&&mode!=="register"){
+        mode=await rl.question("login/register:");
+    }
+    if(mode=="register"){
+        const name=await rl.question("name:");
+        const email=await rl.question("email:");
+        const password=await rl.question("password:");
+        token=await authCall("/api/auth/sign-up/email",{name,email,password});
+    }
+    else
+    {
+        const email=await rl.question("emali:");
+        const password=await rl.question("password:");
+        token=await authCall("/api/auth/sign-in/email",{email,password});
     }
 }
 
-try {
-    await main();
-} catch (error) {
-    console.error(error instanceof Error ? error.message : error);
-    process.exitCode = 1;
-} finally {
-    terminal.close();
+console.log("已登录。直接说话会新建聊天。/chats看已有聊天，/use聊天id接上，/new换一个，exit 退出。");
+
+let chatId:string|undefined;
+while(true)
+{
+    const input=await rl.question("\n你：");
+    if(input=="exit")break;
+    if(input=="/new"){
+        chatId=undefined;
+        console.log("下一条消息会新开一个聊天");
+        continue;
+    }
+    if(input=="/chats")
+    {
+        const items=await chats(token);
+        if(!items.length)console.log("还没有聊天");
+        for(const item of items)console.log(`${item.id} ${item.preview}`);
+        continue;
+    }
+    if(input==="/use" || /^\/use\s/.test(input))
+    {
+        const id=input.slice("/use".length).trim();
+        if(!id){
+            console.log("用法：/use <聊天 ID>");
+            continue;
+        }
+        const items=await chats(token);
+        if(!items.some((item)=>item.id===id))
+        {
+            console.log("没有这个聊天");
+            continue;
+        }
+        chatId=id;
+        console.log(`已接上聊天${id}`);
+        continue;
+    }
+    chatId=await say(token,input,chatId);
 }
+rl.close();
